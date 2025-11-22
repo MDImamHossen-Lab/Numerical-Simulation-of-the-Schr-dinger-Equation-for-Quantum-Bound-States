@@ -1,0 +1,211 @@
+# Numerical Simulation of the Schrödinger Equation for Quantum Bound States
+# MD. Imam Hossen 
+# August 24, 2024
+
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+import matplotlib.pyplot as plt
+import matplotlib.colors as mcolors
+
+# =============================================================================
+# 0. STYLING SETUP
+# =============================================================================
+plt.rcParams.update({
+    'font.size': 12,
+    'font.family': 'sans-serif',
+    'axes.grid': True,
+    'grid.alpha': 0.3,
+    'grid.linestyle': '--',
+    'lines.linewidth': 2,
+    'figure.figsize': (10, 6),
+    'axes.prop_cycle': plt.cycler(color=['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd'])
+})
+
+# =============================================================================
+# 1. SOLVERS
+# =============================================================================
+HBAR = 1.0
+MASS = 1.0
+
+def solve_bound_states(x, V, neig=10):
+    dx = x[1] - x[0]
+    N = x.size
+    t = -HBAR**2 / (2 * MASS * dx**2)
+    main_diag = -2 * t + V[1:-1]
+    off_diag = np.full(N - 2 - 1, t)
+    H = sp.diags([off_diag, main_diag, off_diag], offsets=[-1, 0, 1], format='csr')
+    
+    k = min(neig, H.shape[0] - 2)
+    E, vecs = spla.eigsh(H, k=k, which='SM')
+    
+    idx = np.argsort(E)
+    E = E[idx]
+    vecs = vecs[:, idx]
+    
+    psis = []
+    for i in range(k):
+        psi_inner = vecs[:, i]
+        psi_full = np.zeros_like(x)
+        psi_full[1:-1] = psi_inner
+        norm = np.sqrt(np.trapz(psi_full**2, x))
+        psis.append(psi_full / norm)
+        
+    return E, np.array(psis)
+
+def transfer_matrix_transmission(E, regions, widths):
+    k = []
+    for V in regions:
+        k.append(np.sqrt(2*MASS*(E - V)/HBAR**2 + 0j))
+    M = np.eye(2, dtype=complex)
+    for i in range(len(regions) - 1):
+        kL, kR = k[i], k[i+1]
+        rat = kL/kR if kR != 0 else 1e12
+        M_if = 0.5 * np.array([[1 + rat, 1 - rat], [1 - rat, 1 + rat]])
+        M = M_if @ M
+        w = widths[i+1]
+        if w is not None:
+            M = np.array([[np.exp(1j*kR*w), 0], [0, np.exp(-1j*kR*w)]]) @ M
+
+    if M[1,1] == 0: return 0
+    return np.real_if_close((k[-1].real / k[0].real) * (1.0 / np.abs(M[1,1])**2)) if k[0].real > 0 else 0
+
+def build_profile(x, V):
+    dx = x[1] - x[0]
+    chg = np.where(np.abs(np.diff(V)) > 1e-8)[0] + 1
+    indices = np.concatenate(([0], chg, [len(x)]))
+    regions = [V[i] for i in indices[:-1]]
+    widths = [None] + [dx * (indices[i+1]-indices[i]) for i in range(len(indices)-2)] + [None]
+    return regions, widths
+
+# =============================================================================
+# 2. PLOTTING FUNCTIONS
+# =============================================================================
+def plot_bound_states(x, V, energies, wavefuncs, title):
+    fig, ax = plt.subplots()
+    
+    # Setup View Limits
+    max_E = energies[-1] if len(energies) > 0 else 1.0
+    V_view_max = max_E * 1.4
+    V_plot = V.copy()
+    V_plot[V_plot > V_view_max] = V_view_max
+    
+    # Plot Potential
+    ax.fill_between(x, V_plot, min(V)-1, color='#dddddd', alpha=0.5, label='$V(x)$')
+    ax.plot(x, V_plot, color='gray', linewidth=1.5)
+
+    # Setup Scale
+    scale = (energies[-1] - energies[0])/5.0 if len(energies) > 1 else 1.0
+    if scale == 0: scale = 0.5
+    
+    colors = plt.cm.viridis(np.linspace(0, 0.9, len(energies)))
+    
+    for i, (E, psi) in enumerate(zip(energies, wavefuncs)):
+        if E > V_view_max: continue
+        
+        # --- Force phase to be positive (upwards) ---
+        if np.max(psi) < np.abs(np.min(psi)):
+            psi = -psi
+            
+        baseline = E
+        curve = baseline + psi * scale * 1.5
+        
+        ax.axhline(E, color=colors[i], linestyle=':', linewidth=1, alpha=0.8)
+        ax.plot(x, curve, color=colors[i], linewidth=2)
+        ax.fill_between(x, baseline, curve, color=colors[i], alpha=0.3)
+        
+        # --- FIX: Check title to determine n-labeling ---
+        # Harmonic Oscillator starts at n=0. Wells start at n=1.
+        if "Harmonic" in title:
+            n_label = i
+        else:
+            n_label = i + 1
+
+        # Label with corrected n_label
+        ax.text(x[int(len(x)*0.05)], E + 0.02*scale, f'$n={n_label}$', 
+                color=colors[i], fontweight='bold', fontsize=10)
+
+    ax.set_title(title, fontweight='bold', pad=15)
+    ax.set_xlabel('Position $x$')
+    ax.set_ylabel('Energy $E$')
+    ax.set_xlim(x[0], x[-1])
+    
+    # --- Better bottom padding ---
+    y_range = V_view_max - min(V)
+    ax.set_ylim(min(V) - 0.1 * y_range, V_view_max)
+    
+    if "Harmonic" in title:
+        ax.text(0, V_view_max*0.9, r'$E_n = (n + \frac{1}{2})\hbar\omega$', 
+                ha='center', fontsize=12, bbox=dict(facecolor='white', alpha=0.8))
+        
+    plt.tight_layout()
+    plt.show()
+
+def plot_transmission(E, T, title):
+    fig, ax = plt.subplots()
+    ax.plot(E, T, color='#d62728', linewidth=2.5)
+    ax.fill_between(E, 0, T, color='#d62728', alpha=0.1)
+    
+    peak_idx = np.argmax(T)
+    peak_E = E[peak_idx]
+    peak_T = T[peak_idx]
+    
+    if peak_T > 0.1:
+        ax.plot(peak_E, peak_T, 'o', color='black', markersize=6)
+        ax.annotate(f'Resonance\n$E \\approx {peak_E:.2f}$', 
+                    xy=(peak_E, peak_T), xytext=(peak_E + 1, peak_T),
+                    arrowprops=dict(facecolor='black', arrowstyle='->'))
+    
+    ax.set_title(title, fontweight='bold', pad=15)
+    ax.set_xlabel('Energy $E$')
+    ax.set_ylabel('Transmission $T(E)$')
+    ax.set_ylim(-0.02, 1.05)
+    ax.set_xlim(min(E), max(E))
+    plt.tight_layout()
+    plt.show()
+
+# =============================================================================
+# 3. RUN DEMOS
+# =============================================================================
+
+if __name__ == "__main__":
+    # --- 1. Infinite Well ---
+    print("Plotting Infinite Well...")
+    x = np.linspace(-1.2, 1.2, 1000)
+    V = np.ones_like(x) * 1e5
+    V[(x > -0.5) & (x < 0.5)] = 0.0
+    E, Psi = solve_bound_states(x, V, neig=4)
+    plot_bound_states(x, V, E, Psi, "Infinite Square Well ($L=1$)")
+
+    # --- 2. Finite Well ---
+    print("Plotting Finite Well...")
+    x = np.linspace(-2.5, 2.5, 1000)
+    V = np.full_like(x, 10.0)
+    V[(x > -1.0) & (x < 1.0)] = 0.0
+    E, Psi = solve_bound_states(x, V, neig=5)
+    plot_bound_states(x, V, E, Psi, "Finite Square Well ($V_0=10$)")
+
+    # --- 3. Harmonic Oscillator ---
+    print("Plotting Harmonic Oscillator...")
+    x = np.linspace(-5, 5, 1000)
+    V = 0.5 * x**2
+    E, Psi = solve_bound_states(x, V, neig=6)
+    plot_bound_states(x, V, E, Psi, "Harmonic Oscillator ($V = \\frac{1}{2}kx^2$)")
+
+    # --- 4. Double Barrier Tunneling ---
+    print("Plotting Double Barrier...")
+    regions = [0.0, 5.0, 0.0, 5.0, 0.0]
+    widths = [None, 0.2, 0.54, 0.2, None] 
+    Es = np.linspace(0.01, 8.0, 600)
+    Ts = [transfer_matrix_transmission(e, regions, widths) for e in Es]
+    plot_transmission(Es, Ts, "Double Barrier Resonant Tunneling")
+
+    # --- 5. Step Scattering ---
+    print("Plotting Scattering Profile...")
+    x = np.linspace(-1, 1, 500)
+    V_prof = np.zeros_like(x)
+    V_prof[np.abs(x) < 0.2] = 4.0
+    regions, w_prof = build_profile(x, V_prof)
+    Es = np.linspace(0.01, 7.0, 400)
+    Ts = [transfer_matrix_transmission(e, regions, w_prof) for e in Es]
+    plot_transmission(Es, Ts, "Transmission through Rectangular Barrier")
